@@ -125,12 +125,12 @@ fn decode_metafied(bytes: &[u8]) -> Vec<u8> {
 }
 
 /// Helper function to truncate the text used for displaying the command and executables in table cells.
-/// If the text exceeds max_len, it will be truncated and "..." will be appended.
+/// If the text exceeds max_len characters, it will be truncated and "..." will be appended.
 pub(crate) fn truncate_count_text(text: &str, max_len: usize, count: usize) -> String {
-    if text.len() > max_len {
+    if let Some((end, _)) = text.char_indices().nth(max_len) {
         format!(
             "{}... {}",
-            &text[..max_len],
+            &text[..end],
             style(format!("({} times)", count)).dim().italic()
         )
     } else {
@@ -142,10 +142,12 @@ pub(crate) fn truncate_count_text(text: &str, max_len: usize, count: usize) -> S
     }
 }
 
-/// Helper function to truncate text from the left side. If the text exceeds max_len, it will be truncated and "..." will be prepended.
+/// Helper function to truncate text from the left side. If the text exceeds max_len characters, it will be truncated and "..." will be prepended.
 pub(crate) fn truncate_text_left(text: &str, max_len: usize) -> String {
-    if text.len() > max_len {
-        format!("...{}", &text[text.len() - max_len..])
+    let char_count = text.chars().count();
+    if char_count > max_len {
+        let end: String = text.chars().skip(char_count - max_len).collect();
+        format!("...{end}")
     } else {
         text.to_string()
     }
@@ -252,5 +254,15 @@ mod tests {
                 text
             );
         }
+    }
+
+    #[test]
+    fn test_truncate_multibyte_text() {
+        let text = "проверка тест";
+        let truncated = truncate_count_text(text, 5, 2);
+        assert_eq!(strip_ansi_codes(&truncated), "прове... (2 times)");
+        assert_eq!(truncate_text_left(text, 4), "...тест");
+        // 13 characters but 25 bytes: should not be truncated
+        assert_eq!(truncate_text_left(text, 13), text);
     }
 }
