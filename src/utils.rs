@@ -3,6 +3,7 @@ use console::style;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
+use std::string::FromUtf8Error;
 
 /// Reads a Zsh history file and processes its contents into a vector of complete commands.
 /// This function handles multiline commands (indicated by a trailing backslash `\`) by combining
@@ -28,8 +29,7 @@ pub(crate) fn read_history_file<P: AsRef<Path>>(
             break; // EOF
         }
 
-        let decoded = decode_metafied(&raw_line);
-        let line = String::from_utf8(decoded).map_err(|e| {
+        let line = decode_line(&raw_line).map_err(|e| {
             errors::HistoryError::LineEncodingError((counter + 1).to_string(), e.to_string())
         })?;
         let trimmed = line.trim_end(); // Trim trailing whitespace
@@ -55,6 +55,17 @@ pub(crate) fn read_history_file<P: AsRef<Path>>(
     }
 
     Ok(commands)
+}
+
+/// Decodes a raw history line into a `String`.
+///
+/// Lines are expected to be metafied, but versions of this tool up to 0.6.0 wrote them back as
+/// plain UTF-8. Such lines are accepted as is when they can't be decoded as metafied ones.
+/// This is not ambiguous: un-metafying a plain UTF-8 character containing `0x83` drops one of its
+/// bytes, which always results in invalid UTF-8.
+fn decode_line(raw_line: &[u8]) -> Result<String, FromUtf8Error> {
+    String::from_utf8(decode_metafied(raw_line))
+        .or_else(|e| String::from_utf8(raw_line.to_vec()).map_err(|_| e))
 }
 
 /// Decodes Zsh's "metafied" byte encoding into plain bytes.
@@ -197,5 +208,14 @@ mod tests {
         //   \x89 → \x83\xA9  (0x89 ^ 0x20 = 0xA9)
         let metafied = b"\xF0\x83\xBF\x83\xAE\x83\xA9";
         assert_eq!(decode_metafied(metafied), "🎉".as_bytes());
+    }
+
+    #[test]
+    fn test_decode_line_every_char() {
+        // The plain UTF-8 form of any character should be readable
+        for c in '\0'..=char::MAX {
+            let text = format!("a{c}b");
+            assert_eq!(decode_line(text.as_bytes()).unwrap(), text);
+        }
     }
 }
