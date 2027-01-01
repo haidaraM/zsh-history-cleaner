@@ -260,3 +260,27 @@ fn test_cli_remove_between_dates() {
 
     assert_eq!(after_content, "");
 }
+
+/// Long commands with multibyte characters are truncated in the analysis: it should not panic
+#[test]
+fn test_cli_analyze_with_special_chars() {
+    for text in ["тест", "文字", "🎉", "é？", "👨‍👩‍👧‍👦"] {
+        // The ASCII prefixes shift the position where the multibyte characters are cut
+        for prefix in ["", "a", "ab", "abc"] {
+            let command = format!("{prefix}{}", text.repeat(50));
+            let tmp_file = get_tmp_file(&format!(": 1732577005:0;{command}"));
+
+            let output = std::process::Command::new(BINARY_PATH)
+                .arg("--analyze")
+                .arg("-H")
+                .arg(tmp_file.path())
+                .output()
+                .expect("executing the command should not fail");
+
+            assert!(
+                output.status.success(),
+                "analyzing '{command}' should succeed but got {output:?}"
+            );
+        }
+    }
+}

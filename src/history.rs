@@ -1,6 +1,6 @@
 use crate::entry::HistoryEntry;
 use crate::errors;
-use crate::utils::read_history_file;
+use crate::utils::{encode_metafied, read_history_file};
 use chrono::{Local, NaiveDate};
 use expand_tilde::expand_tilde;
 use std::collections::HashMap;
@@ -68,7 +68,7 @@ impl History {
 
         for entry in &self.entries {
             let line = format!("{}\n", entry.to_history_line());
-            writer.write_all(line.as_ref()).unwrap();
+            writer.write_all(&encode_metafied(line.as_bytes())).unwrap();
         }
         writer.flush().unwrap();
 
@@ -245,6 +245,104 @@ line'"#
                 );
             }
             other => panic!("Expected LineEncodingError but got: {:?}", other),
+        }
+    }
+
+    /// Commands with non-ASCII characters: (description, command, command as stored by Zsh).
+    /// The expected bytes come from history files written by Zsh itself.
+    const SPECIAL_CHARS_COMMANDS: &[(&str, &str, &[u8])] = &[
+        (
+            "Cyrillic",
+            "echo 'Съешь ещё этих мягких французских булок, Ёжик'",
+            b"echo '\xD0\x83\x81\xD1\x83\xAA\xD0\xB5\xD1\x83\xA8\xD1\x83\xAC \xD0\xB5\xD1\
+                \x83\xA9\xD1\x83\xB1 \xD1\x83\xAD\xD1\x82\xD0\xB8\xD1\x83\xA5 \xD0\xBC\xD1\
+                \x83\xAF\xD0\xB3\xD0\xBA\xD0\xB8\xD1\x83\xA5 \xD1\x83\xA4\xD1\x80\xD0\xB0\
+                \xD0\xBD\xD1\x83\xA6\xD1\x83\xA3\xD0\xB7\xD1\x81\xD0\xBA\xD0\xB8\xD1\x83\
+                \xA5 \xD0\xB1\xD1\x83\xA3\xD0\xBB\xD0\xBE\xD0\xBA, \xD0\x81\xD0\xB6\xD0\xB8\
+                \xD0\xBA'",
+        ),
+        (
+            "special characters",
+            "echo \"¡ñandú! àéîõü ß € £ § © ± № « » — … “quotes” ？！\"",
+            b"echo \"\xC2\x83\x81\xC3\xB1and\xC3\xBA! \xC3\x83\x80\xC3\xA9\xC3\xAE\xC3\xB5\
+                \xC3\xBC \xC3\x83\xBF \xE2\x82\xAC \xC2\xA3 \xC2\xA7 \xC2\xA9 \xC2\xB1 \xE2\
+                \x83\xA4\x83\xB6 \xC2\xAB \xC2\xBB \xE2\x80\x83\xB4 \xE2\x80\xA6 \xE2\x80\
+                \x83\xBCquotes\xE2\x80\x83\xBD \xEF\xBC\x83\xBF\xEF\xBC\x81\"",
+        ),
+        (
+            "Chinese",
+            "echo '文字 历史记录 清理 漢字 测试'",
+            b"echo '\xE6\x83\xB6\x83\xA7\xE5\xAD\x83\xB7 \xE5\x83\xAE\x83\xA6\xE5\x83\xAF\
+                \xB2\xE8\xAE\xB0\xE5\xBD\x83\xB5 \xE6\xB8\x83\xA5\xE7\x83\xB0\x83\xA6 \xE6\
+                \xBC\x83\x82\xE5\xAD\x83\xB7 \xE6\xB5\x83\xAB\xE8\xAF\x83\xB5'",
+        ),
+        (
+            "Japanese and Korean",
+            "echo 'ヒストリー ッ 한국어'",
+            b"echo '\xE3\x83\xA3\x83\xB2\xE3\x82\xB9\xE3\x83\xA3\x83\xA8\xE3\x83\xA3\xAA\
+                \xE3\x83\xA3\xBC \xE3\x83\xA3\x83\xA3 \xED\x83\xB5\x83\xBC\xEA\xB5\xAD\xEC\
+                \x83\xB6\xB4'",
+        ),
+        (
+            "emoji (with modifiers and ZWJ)",
+            "echo '🎉 🔥 👍🏽 👨‍👩‍👧‍👦 🇺🇦 ❤️'",
+            b"echo '\xF0\x83\xBF\x83\xAE\x83\xA9 \xF0\x83\xBF\x83\xB4\xA5 \xF0\x83\xBF\x83\
+                \xB1\x83\xAD\xF0\x83\xBF\x83\xAF\xBD \xF0\x83\xBF\x83\xB1\xA8\xE2\x80\x83\
+                \xAD\xF0\x83\xBF\x83\xB1\xA9\xE2\x80\x83\xAD\xF0\x83\xBF\x83\xB1\xA7\xE2\x80\
+                \x83\xAD\xF0\x83\xBF\x83\xB1\xA6 \xF0\x83\xBF\x83\xA7\xBA\xF0\x83\xBF\x83\
+                \xA7\xA6 \xE2\x83\xBD\xA4\xEF\xB8\x83\xAF'",
+        ),
+        (
+            "everything mixed",
+            "git commit -m 'Привет, 世界! 🎉 ~`#$%^&*()[]{}|;<>?'",
+            b"git commit -m '\xD0\x83\xBF\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1\x82, \xE4\
+                \xB8\x83\xB6\xE7\x83\xB5\x83\xAC! \xF0\x83\xBF\x83\xAE\x83\
+                \xA9 ~`#$%^&*()[]{}|;<>?'",
+        ),
+    ];
+
+    /// Reading and writing must preserve any character and produce the encoding used by Zsh,
+    /// including when the file was previously written as plain UTF-8.
+    #[test]
+    fn test_special_chars_round_trip() {
+        // Every command is present twice, so that removing the duplicates is covered too
+        let to_file_content = |commands: Vec<&[u8]>, times: usize| -> Vec<u8> {
+            let lines: Vec<u8> = commands
+                .iter()
+                .flat_map(|command| [b": 1732577005:0;", *command, b"\n"].concat())
+                .collect();
+            lines.repeat(times)
+        };
+        let plain: Vec<&[u8]> = SPECIAL_CHARS_COMMANDS
+            .iter()
+            .map(|(_, command, _)| command.as_bytes())
+            .collect();
+        let metafied: Vec<&[u8]> = SPECIAL_CHARS_COMMANDS
+            .iter()
+            .map(|(_, _, metafied)| *metafied)
+            .collect();
+        let expected_content = to_file_content(metafied.clone(), 1);
+
+        for (encoding, commands) in [("metafied", metafied), ("plain UTF-8", plain)] {
+            let tmp_hist_file = get_tmp_file("");
+            fs::write(&tmp_hist_file, to_file_content(commands, 2)).unwrap();
+
+            let mut history = History::from_file(&tmp_hist_file).unwrap();
+            assert_eq!(history.remove_duplicates(), SPECIAL_CHARS_COMMANDS.len());
+            history.write(false).unwrap();
+            assert_eq!(
+                fs::read(&tmp_hist_file).unwrap(),
+                expected_content,
+                "Wrong content written from a {encoding} file"
+            );
+
+            // The written file should be readable again, with the same commands
+            let history = History::from_file(&tmp_hist_file).unwrap();
+            assert_eq!(history.size(), SPECIAL_CHARS_COMMANDS.len());
+            for (entry, (name, command, _)) in history.entries().iter().zip(SPECIAL_CHARS_COMMANDS)
+            {
+                assert_eq!(entry.command(), *command, "{name} from a {encoding} file");
+            }
         }
     }
 
