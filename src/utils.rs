@@ -57,6 +57,9 @@ pub(crate) fn read_history_file<P: AsRef<Path>>(
     Ok(commands)
 }
 
+/// Zsh's escape byte, called "Meta" in its source code.
+const META_BYTE: u8 = 0x83;
+
 /// Decodes a raw history line into a `String`.
 ///
 /// Lines are expected to be metafied, but versions of this tool up to 0.6.0 wrote them back as
@@ -68,17 +71,32 @@ fn decode_line(raw_line: &[u8]) -> Result<String, FromUtf8Error> {
         .or_else(|e| String::from_utf8(raw_line.to_vec()).map_err(|_| e))
 }
 
+/// Encodes plain bytes into Zsh's "metafied" encoding, as expected in the history file.
+///
+/// The null byte and the bytes in the range `0x83..=0xA2` (used internally by Zsh as tokens)
+/// are replaced by `0x83` followed by `(original_byte ^ 0x20)`.
+/// This is the inverse of [`decode_metafied`].
+pub(crate) fn encode_metafied(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    for &byte in bytes {
+        if matches!(byte, 0x00 | META_BYTE..=0xA2) {
+            out.extend([META_BYTE, byte ^ 0x20]);
+        } else {
+            out.push(byte);
+        }
+    }
+    out
+}
+
 /// Decodes Zsh's "metafied" byte encoding into plain bytes.
 ///
-/// Zsh does not store history as raw UTF-8. Instead, bytes in the range
-/// `0x80..=0x9F` (i.e. those whose high bit is set but below `0xA0`) are
-/// encoded using a two-byte escape sequence:
+/// Zsh does not store history as raw UTF-8. Instead, the null byte and the bytes in the
+/// range `0x83..=0xA2` are encoded using a two-byte escape sequence:
 ///
 ///   `0x83` followed by `(original_byte ^ 0x20)`
 ///
 /// The escape byte itself (`0x83`, called "Meta") is thus never stored
-/// literally — it always introduces an escape sequence. The null byte
-/// (`0x00`) is also metafied as `0x83 0x20` (since `0x00 ^ 0x20 = 0x20`).
+/// literally — it always introduces an escape sequence.
 ///
 /// Decoding reverses this: whenever `0x83` is encountered, the next byte
 /// is XOR'd with `0x20` to recover the original. Because XOR is its own
@@ -92,7 +110,6 @@ fn decode_line(raw_line: &[u8]) -> Result<String, FromUtf8Error> {
 fn decode_metafied(bytes: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
-    const META_BYTE: u8 = 0x83;
 
     while i < bytes.len() {
         if bytes[i] == META_BYTE && i + 1 < bytes.len() {
@@ -211,11 +228,29 @@ mod tests {
     }
 
     #[test]
+    fn test_encode_metafied() {
+        // "у" is \xD1\x83 and "т" is \xD1\x82: only bytes from \x83 to \xA2 are escaped
+        assert_eq!(encode_metafied("ут".as_bytes()), b"\xD1\x83\xA3\xD1\x82");
+        assert_eq!(encode_metafied(b"\xA2\xA3\0"), b"\x83\x82\xA3\x83\x20");
+        assert_eq!(encode_metafied(b"ls -la"), b"ls -la");
+    }
+
+    #[test]
+    fn test_metafied_round_trip_all_bytes() {
+        let bytes: Vec<u8> = (0..=255).collect();
+        assert_eq!(decode_metafied(&encode_metafied(&bytes)), bytes);
+    }
+
+    #[test]
     fn test_decode_line_every_char() {
-        // The plain UTF-8 form of any character should be readable
+        // Both the metafied and the plain UTF-8 forms of any character should be readable
         for c in '\0'..=char::MAX {
             let text = format!("a{c}b");
             assert_eq!(decode_line(text.as_bytes()).unwrap(), text);
+            assert_eq!(
+                decode_line(&encode_metafied(text.as_bytes())).unwrap(),
+                text
+            );
         }
     }
 }
